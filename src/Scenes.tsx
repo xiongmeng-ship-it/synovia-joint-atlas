@@ -31,7 +31,7 @@ function Slab({ at, scale, color=boneColor }: {at:V3;scale:V3;color?:string}) {
 }
 
 function Skeleton() {
-  const {scene}=useGLTF('/models/human-skeleton.glb','/draco/');
+  const {scene}=useGLTF(`${import.meta.env.BASE_URL}models/human-skeleton.glb`,`${import.meta.env.BASE_URL}draco/`);
   const model=useMemo(()=>{
     const copy=scene.clone(true);
     const bounds=new THREE.Box3().setFromObject(copy),center=bounds.getCenter(new THREE.Vector3());

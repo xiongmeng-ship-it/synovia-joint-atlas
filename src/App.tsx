@@ -88,7 +88,7 @@ export default function App() {
           <div className="joint-description"><div><span className="description-icon"><ArrowDownLeft size={15}/></span><h3>THE MECHANICS</h3></div><p>{selected.description}</p></div>
         </section>
       </section>
-      <footer className="atlas-footer"><div className="legend"><span><i className="bone-swatch"/> Bone</span><span><i className="cartilage-swatch"/> Articular surface</span><span><i className="motion-swatch"/> Movement</span></div><span className="footer-note"><Check size={13}/> Educational joint mechanisms</span><a className="model-credit" href="/models/ATTRIBUTION.md" target="_blank" rel="noreferrer">Skeleton: Z-Anatomy / BodyParts3D · CC BY-SA <ArrowUpRight size={11}/></a></footer>
+      <footer className="atlas-footer"><div className="legend"><span><i className="bone-swatch"/> Bone</span><span><i className="cartilage-swatch"/> Articular surface</span><span><i className="motion-swatch"/> Movement</span></div><span className="footer-note"><Check size={13}/> Educational joint mechanisms</span><a className="model-credit" href={`${import.meta.env.BASE_URL}models/ATTRIBUTION.md`} target="_blank" rel="noreferrer">Skeleton: Z-Anatomy / BodyParts3D · CC BY-SA <ArrowUpRight size={11}/></a></footer>
     </main>
   </div>;
 }
