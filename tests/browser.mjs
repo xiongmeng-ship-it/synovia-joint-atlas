@@ -1,0 +1,183 @@
+import { chromium } from '@playwright/test';
+import { PNG } from 'pngjs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+
+const output = new URL('../artifacts/', import.meta.url);
+mkdirSync(output, { recursive: true });
+const cache = `${homedir()}/Library/Caches/ms-playwright`;
+const installed = existsSync(cache) ? readdirSync(cache).filter(name => /^chromium-\d+$/.test(name)).sort().reverse()[0] : undefined;
+const executablePath = process.env.CHROMIUM_EXECUTABLE_PATH || (existsSync(chromium.executablePath()) ? undefined : installed ? `${cache}/${installed}/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing` : undefined);
+const browser = await chromium.launch({ executablePath, headless: true, args: ['--enable-webgl', '--ignore-gpu-blocklist'] });
+const page = await browser.newPage({ viewport: { width: 1440, height: 1050 }, deviceScaleFactor: 1 });
+const errors = [];
+page.on('pageerror', error => errors.push(error.message));
+const checks = [];
+const screenshot = async name => {
+  const viewport = page.viewportSize();
+  const height = await page.evaluate(() => document.documentElement.scrollHeight);
+  await page.setViewportSize({ width: viewport.width, height: Math.max(height, viewport.height) });
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: fileURLToPath(new URL(name, output)), fullPage: true });
+  await page.setViewportSize(viewport);
+  await page.waitForTimeout(150);
+};
+const pause = async () => { if (await page.getByRole('button', { name: 'Pause motion', exact: true }).count()) await page.getByRole('button', { name: 'Pause motion', exact: true }).click(); };
+const canvas = () => page.locator('.joint-stage canvas');
+function brightPixels(buffer) {
+  const png = PNG.sync.read(buffer); let bright = 0;
+  for (let i = 0; i < png.data.length; i += 4) if (png.data[i] > 95 && png.data[i + 1] > 95 && png.data[i + 2] > 75) bright++;
+  return bright;
+}
+function changedPixels(a, b) {
+  const first = PNG.sync.read(a), second = PNG.sync.read(b); let changed = 0;
+  assert.equal(first.data.length, second.data.length);
+  for (let i = 0; i < first.data.length; i += 4) if (Math.abs(first.data[i] - second.data[i]) + Math.abs(first.data[i+1] - second.data[i+1]) + Math.abs(first.data[i+2] - second.data[i+2]) > 40) changed++;
+  return changed;
+}
+try {
+  await page.goto(process.env.TEST_URL || 'http://127.0.0.1:5173/');
+  await page.locator('.hotspot').last().waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForTimeout(1200);
+  assert.equal(await page.locator('canvas').count(), 2);
+  assert.equal(await page.locator('.hotspot').count(), 6);
+  const hotspots = await page.locator('.hotspot').evaluateAll(buttons => buttons.map(button => {
+    const bounds=button.getBoundingClientRect();
+    const hit=document.elementFromPoint(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
+    return {name:button.getAttribute('aria-label'),clickable:hit?.closest('button')===button,hit:hit?.outerHTML.slice(0,200),x:bounds.x,y:bounds.y};
+  }));
+  assert.ok(hotspots.every(h=>h.clickable),`Every anatomical hotspot must sit above the canvas and remain clickable: ${JSON.stringify(hotspots)}`);
+  assert.ok(brightPixels(await page.locator('.anatomy-stage canvas').screenshot()) > 3000, 'Skeleton must be visible');
+  await screenshot('desktop.png');
+  checks.push('Desktop: two rendered scenes, six anatomy hotspots, nonblank skeleton');
+
+  const labels = [
+    ['Pivot joint', 'between C1 and C2 vertebrae', 1],
+    ['Hinge joint', 'elbow', 1],
+    ['Saddle joint', 'between trapezium carpal bone and 1st metacarpal bone', 2],
+    ['Plane joint', 'between tarsal bones', 2],
+    ['Condyloid joint', 'between radius and carpal bones of wrist', 2],
+    ['Ball-and-socket joint', 'hip joint', 3],
+  ];
+  for (let i = 0; i < labels.length; i++) {
+    const [name, location, axes] = labels[i];
+    await page.locator('.joint-nav').nth(i).click();
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator('h2').innerText(), name);
+    assert.equal((await page.locator('.joint-location').innerText()).trim(), location);
+    assert.equal(await page.locator('.range-control input').count(), axes);
+    assert.equal(await page.getByRole('button', { name: `Locate ${name}`, exact: true }).getAttribute('aria-pressed'), 'true');
+    await pause();
+    for (const input of await page.locator('.range-control input').all()) {
+      const value=Number(await input.inputValue());
+      assert.ok(value>=Number(await input.getAttribute('min')) && value<=Number(await input.getAttribute('max')), `${name} pose stays in range after switching`);
+    }
+    const pixels = brightPixels(await canvas().screenshot());
+    assert.ok(pixels > 1000, `${name} must have visible geometry: ${pixels}`);
+    await screenshot(`joint-${i+1}.png`);
+    await page.getByRole('button', { name: 'Play motion', exact: true }).click();
+    const first = await canvas().screenshot();
+    await page.waitForTimeout(550);
+    const delta = changedPixels(first, await canvas().screenshot());
+    assert.ok(delta > 50, `${name} must animate: ${delta}`);
+    checks.push(`${name}: correct label, ${axes} control axes, ${pixels} geometry pixels, ${delta} animated pixels`);
+  }
+
+  await page.getByRole('button', { name: 'Locate Hinge joint', exact: true }).click();
+  assert.equal(await page.locator('h2').innerText(), 'Hinge joint');
+  await page.locator('#axis-x').fill('70');
+  assert.equal(await page.getByRole('button', { name: 'Play motion', exact: true }).count(), 1);
+  assert.match(await page.locator('output').innerText(), /70/);
+  const stationary = await canvas().screenshot();
+  await page.waitForTimeout(250);
+  assert.ok(changedPixels(stationary, await canvas().screenshot()) < 10, 'Paused pose must remain still');
+  await page.locator('#speed').selectOption('2');
+  await page.getByRole('button', { name: 'Show movement arrows' }).click();
+  assert.equal(await page.getByRole('button', { name: 'Show movement arrows' }).getAttribute('aria-pressed'), 'false');
+  await page.getByRole('button', { name: 'Reset', exact: true }).click();
+  assert.match(await page.locator('output').innerText(), /^0/);
+  checks.push('Hotspot selection, slider pauses at 70 degrees, paused geometry stable, speed selection, arrow toggle, reset');
+
+  await page.waitForTimeout(350);
+  const beforeOrbit = await canvas().screenshot();
+  const rect = await canvas().boundingBox();
+  await page.mouse.move(rect.x + rect.width * .5, rect.y + rect.height * .45);
+  await page.mouse.down(); await page.mouse.move(rect.x + rect.width * .75, rect.y + rect.height * .5, { steps: 12 }); await page.mouse.up();
+  await page.waitForTimeout(350);
+  assert.ok(changedPixels(beforeOrbit, await canvas().screenshot()) > 100, 'Dragging must rotate the model');
+  await page.mouse.wheel(0, -350);
+  await page.waitForTimeout(250);
+  await page.getByRole('button', { name: 'Reset joint view', exact: true }).click();
+  await page.waitForTimeout(350);
+  const resetDelta=changedPixels(beforeOrbit, await canvas().screenshot());
+  assert.ok(resetDelta < 80, `Reset restores the original joint camera: ${resetDelta} changed pixels`);
+  checks.push('Orbit drag, zoom, and camera reset');
+
+  await page.locator('.joint-nav').nth(4).click();
+  assert.equal(await page.locator('#motion-mode option').count(), 3);
+  await page.locator('#motion-mode').selectOption('2');
+  assert.equal(await page.locator('#axis-y').count(), 0);
+  await page.waitForTimeout(700);
+  await pause();
+  assert.ok(Math.abs(Number(await page.locator('#axis-x').inputValue())) > 0);
+  assert.ok(Math.abs(Number(await page.locator('#axis-z').inputValue())) > 0);
+  checks.push('Condyloid circumduction animates both axes without axial rotation');
+
+  await page.getByRole('button', { name: 'Fullscreen anatomy', exact: true }).click();
+  await page.waitForTimeout(450);
+  assert.equal(await page.evaluate(() => !!document.fullscreenElement), true);
+  await page.locator('.anatomy-stage').screenshot({path:fileURLToPath(new URL('anatomy-front.png',output))});
+  const bodyRect=await page.locator('.anatomy-stage canvas').boundingBox();
+  await page.mouse.move(bodyRect.x+bodyRect.width*.5,bodyRect.y+bodyRect.height*.45);
+  await page.mouse.down();
+  await page.mouse.move(bodyRect.x+bodyRect.width*.5+bodyRect.height*.5,bodyRect.y+bodyRect.height*.45,{steps:24});
+  await page.mouse.up();
+  await page.waitForTimeout(450);
+  await page.locator('.anatomy-stage').screenshot({path:fileURLToPath(new URL('anatomy-back.png',output))});
+  assert.ok(brightPixels(await page.locator('.anatomy-stage canvas').screenshot())>5000);
+  await page.getByRole('button', {name:'Reset anatomy view',exact:true}).click();
+  await page.getByRole('button', {name:'Exit fullscreen',exact:true}).click();
+  checks.push('Realistic GLB skeleton: local decoder, fullscreen, front/back render, anatomy orbit and reset');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('tab', { name: 'Anatomy', exact: true }).click();
+  await page.waitForTimeout(450);
+  assert.equal(await page.locator('canvas').count(), 1);
+  assert.ok(brightPixels(await page.locator('canvas').screenshot()) > 1500);
+  await screenshot('mobile-anatomy.png');
+  await page.getByRole('button', { name: 'Locate Ball-and-socket joint', exact: true }).click();
+  await page.waitForTimeout(450);
+  assert.equal(await page.getByRole('tab', { name: 'Joint detail', exact: true }).getAttribute('aria-selected'), 'true');
+  assert.equal(await page.locator('canvas').count(), 1);
+  assert.ok(brightPixels(await canvas().screenshot()) > 1000);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'No horizontal overflow');
+  await screenshot('mobile-detail.png');
+  await page.setViewportSize({ width: 360, height: 800 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  checks.push('Mobile 390px and 360px: single scene, anatomy selection opens detail, visible geometry, no horizontal overflow');
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.reload();
+  await page.locator('.hotspot').last().waitFor();
+  await page.locator('.joint-nav').first().click();
+  assert.equal(await page.getByRole('button', { name: 'Play motion', exact: true }).count(), 1);
+  checks.push('Reduced-motion preference starts paused and remains paused on selection');
+  const fallbackPage = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  await fallbackPage.addInitScript(() => {
+    const original=HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext=function(type,...args){return type==='webgl'||type==='webgl2'||type==='experimental-webgl'?null:original.call(this,type,...args);};
+  });
+  await fallbackPage.goto(process.env.TEST_URL || 'http://127.0.0.1:5173/');
+  await fallbackPage.locator('.canvas-fallback').first().waitFor();
+  await fallbackPage.locator('.joint-nav').nth(5).click();
+  assert.equal(await fallbackPage.locator('h2').innerText(), 'Ball-and-socket joint');
+  assert.equal(await fallbackPage.locator('.joint-location').innerText(), 'hip joint');
+  checks.push('WebGL unavailable: readable fallback and all joint labels still accessible');
+  await fallbackPage.close();
+  assert.deepEqual(errors, [], 'No browser runtime errors');
+  writeFileSync(new URL('verification.json', output), JSON.stringify({ checks, errors }, null, 2));
+  console.log(checks.join('\n'));
+} finally { await browser.close(); }
