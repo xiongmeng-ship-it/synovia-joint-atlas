@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, ArrowDownLeft, ArrowUpRight, Box, Check, ChevronDown, ChevronRight, CircleDot, Crosshair, Expand, Layers3, Move3D, Pause, Play, RotateCcw, Scan, Shrink } from 'lucide-react';
+import { Activity, ArrowDownLeft, ArrowUpRight, Box, Check, ChevronDown, ChevronRight, CircleDot, Crosshair, Expand, Layers3, Moon, Move3D, Pause, Play, RotateCcw, Scan, Shrink, Sun } from 'lucide-react';
 import { AnatomyScene, JointScene } from './Scenes';
 import { joints, zeroPose } from './data';
 import type { Axis, Joint, Pose } from './data';
@@ -10,6 +10,9 @@ function useMedia(query:string) {
   return matches;
 }
 export default function App() {
+  const [theme,setTheme]=useState<'dark'|'light'>(() => {
+    try { return localStorage.getItem('synovia-theme') === 'light' ? 'light' : 'dark'; } catch { return 'dark'; }
+  });
   const [selected,setSelected]=useState(joints[0]);
   const reducedMotion=useMedia('(prefers-reduced-motion: reduce)');
   const mobile=useMedia('(max-width: 850px)');
@@ -23,6 +26,10 @@ export default function App() {
   const anatomyElement=useRef<HTMLDivElement>(null);
   const index=joints.findIndex(j=>j.id===selected.id);
   useEffect(()=>{if(reducedMotion)setPlaying(false);},[reducedMotion]);
+  useEffect(()=>{
+    document.documentElement.dataset.theme=theme;
+    try { localStorage.setItem('synovia-theme',theme); } catch { /* storage may be unavailable */ }
+  },[theme]);
   useEffect(()=>{const update=()=>setFullscreen(!!document.fullscreenElement);document.addEventListener('fullscreenchange',update);return()=>document.removeEventListener('fullscreenchange',update);},[]);
   function selectJoint(joint:Joint) {
     activeJoint.current=joint.id;
@@ -38,7 +45,7 @@ export default function App() {
     <header className="topbar">
       <a href="#" className="brand" aria-label="Synovia home"><span className="brand-symbol"><Activity size={21} strokeWidth={1.6}/></span>SYNOVIA<span className="brand-dot">.</span></a>
       <div className="top-section"><span className="top-divider"/>ANATOMY ATLAS <span className="edition">/ 001</span></div>
-      <div className="top-right"><span className="status-dot"/> <span>EXPLORATION LAB</span><span className="version">V.1.0</span></div>
+      <div className="top-right"><button className="theme-toggle" type="button" onClick={()=>setTheme(value=>value==='dark'?'light':'dark')} aria-label={theme==='dark'?'Switch to light theme':'Switch to dark theme'} title={theme==='dark'?'Switch to light theme':'Switch to dark theme'}>{theme==='dark'?<Sun size={14}/>:<Moon size={14}/>}<span>{theme==='dark'?'LIGHT':'DARK'}</span></button><span className="status-dot"/> <span>EXPLORATION LAB</span><span className="version">V.1.0</span></div>
     </header>
 
     <main>
