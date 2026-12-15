@@ -45,15 +45,15 @@ function Skeleton() {
 }
 
 let webglSupported:boolean|undefined;
-function supportsWebGL(){
+export function supportsWebGL(){
   if(webglSupported!==undefined)return webglSupported;
   try{const context=document.createElement('canvas').getContext('webgl2');webglSupported=!!context;context?.getExtension('WEBGL_lose_context')?.loseContext();}catch{webglSupported=false;}
   return webglSupported;
 }
-class CanvasBoundary extends Component<{children:ReactNode}, {failed:boolean}> {
+export class CanvasBoundary extends Component<{children:ReactNode}, {failed:boolean}> {
   state={failed:!supportsWebGL()};
   static getDerivedStateFromError(){return {failed:true};}
-  render(){return this.state.failed?<div className="canvas-fallback">3D view unavailable<br/><span>Your browser needs WebGL. Joint labels and descriptions remain available.</span></div>:this.props.children;}
+  render(){return this.state.failed?<div className="canvas-fallback" role="status">3D view unavailable<span>{supportsWebGL()?'The model could not load.':'Your browser needs WebGL.'} Joint labels and descriptions remain available.</span></div>:this.props.children;}
 }
 function Lights(){return <><ambientLight intensity={1.4}/><directionalLight position={[4,6,7]} intensity={2.8} color="#ffefda"/><directionalLight position={[-4,1,2]} intensity={1.9} color="#91eee2"/><directionalLight position={[0,2,-4]} intensity={3} color="#6dc8bb"/></>;}
 function AnatomyLights(){return <>
@@ -62,20 +62,31 @@ function AnatomyLights(){return <>
   {[-1,1].map(side=><directionalLight key={side} position={[side*4,1,3]} intensity={1} color="#fff5e6"/>)}
   <directionalLight position={[0,3,-4]} intensity={1.4} color="#fff5e6"/>
 </>;}
-function CameraControls({kind,reset}:{kind:'body'|'joint';reset:string|number}){
+type ViewProps={reset:number;onViewChanged:(changed:boolean)=>void};
+function CameraControls({kind,reset,onViewChanged}:{kind:'body'|'joint';reset:string|number;onViewChanged:ViewProps['onViewChanged']}){
   const camera=useThree(state=>state.camera);
   const controls=useRef<OrbitControlsImpl>(null);
   useLayoutEffect(()=>{
-    camera.position.set(...(kind==='body'?[0,.1,10.2]:[4.4,2.8,6.7]) as V3);
+    const orbit=controls.current!;
+    const home=kind==='body'?new THREE.Vector3(0,.1,10.2):new THREE.Vector3(4.4,2.8,6.7);
+    camera.position.copy(home);
     camera.lookAt(0,0,0);
-    controls.current?.target.set(0,0,0);
-    controls.current?.update();
-  },[camera,kind,reset]);
+    orbit.target.set(0,0,0);
+    orbit.update();
+    let changed=false;
+    onViewChanged(false);
+    const update=()=>{
+      const moved=camera.position.distanceToSquared(home)>1e-6 || orbit.target.lengthSq()>1e-6;
+      if(moved!==changed){changed=moved;onViewChanged(moved);}
+    };
+    orbit.addEventListener('change',update);
+    return ()=>orbit.removeEventListener('change',update);
+  },[camera,kind,reset,onViewChanged]);
   return <OrbitControls key={reset} ref={controls} makeDefault target={[0,0,0]} enablePan={kind==='body'} panSpeed={.6} minDistance={kind==='body'?3.3:5.7} maxDistance={kind==='body'?14:11} minPolarAngle={.22} maxPolarAngle={Math.PI*.85}/>;
 }
 
-export function AnatomyScene({ selected, onSelect, reset }: {selected:Joint;onSelect:(j:Joint)=>void;reset:number}) {
-  return <CanvasBoundary><Canvas shadows dpr={[1,1.7]} camera={{position:[0,.1,10.2],fov:41}} gl={{antialias:true}} aria-label="Interactive 3D human skeleton">
+export function AnatomyScene({ selected, onSelect, reset, onViewChanged }: {selected:Joint;onSelect:(j:Joint)=>void}&ViewProps) {
+  return <Canvas shadows dpr={[1,1.7]} camera={{position:[0,.1,10.2],fov:41}} gl={{antialias:true}} aria-label="Interactive 3D human skeleton">
     <Suspense fallback={<Html center><span className="loading">Loading anatomy...</span></Html>}>
       <AnatomyLights/>
       <group position={[0,.15,0]}><Skeleton/>
@@ -85,9 +96,9 @@ export function AnatomyScene({ selected, onSelect, reset }: {selected:Joint;onSe
       </group>
       <gridHelper args={[12,24,'#244540','#182b2a']} position={[0,-3.4,0]}/>
       <ContactShadows position={[0,-3.42,0]} opacity={.35} scale={10} blur={2} far={8} color="#000000" resolution={256}/>
-      <CameraControls kind="body" reset={reset}/>
+      <CameraControls kind="body" reset={reset} onViewChanged={onViewChanged}/>
     </Suspense>
-  </Canvas></CanvasBoundary>;
+  </Canvas>;
 }
 
 function SaddleSurface({upper=false}:{upper?:boolean}) {
@@ -208,14 +219,14 @@ function JointMechanism({joint,pose,playing,speed,mode,onPose,arrows}:MechanismP
     {arrows&&joint.modes[mode].axes.map(axis=><MotionArrow key={axis} axis={axis} linear={joint.id==='plane'}/>)}
   </group>;
 }
-export function JointScene(props:MechanismProps&{reset:number}) {
-  return <CanvasBoundary><Canvas dpr={[1,1.8]} camera={{position:[4.4,2.8,6.7],fov:39}} gl={{antialias:true}} aria-label={`Interactive 3D ${props.joint.name}`}>
+export function JointScene(props:MechanismProps&ViewProps) {
+  return <Canvas dpr={[1,1.8]} camera={{position:[4.4,2.8,6.7],fov:39}} gl={{antialias:true}} aria-label={`Interactive 3D ${props.joint.name}`}>
     <Lights/>
     <Suspense fallback={<Html center><span className="loading">Loading joint...</span></Html>}>
       <JointMechanism key={`${props.joint.id}-${props.mode}`} {...props}/>
       <gridHelper args={[10,20,'#263d38','#182724']} position={[0,-1.95,0]}/>
       <ContactShadows position={[0,-1.94,0]} opacity={.45} scale={8} blur={2.5} far={5} resolution={256}/>
-      <CameraControls kind="joint" reset={`${props.joint.id}-${props.reset}`}/>
+      <CameraControls kind="joint" reset={`${props.joint.id}-${props.reset}`} onViewChanged={props.onViewChanged}/>
     </Suspense>
-  </Canvas></CanvasBoundary>;
+  </Canvas>;
 }

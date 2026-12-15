@@ -37,6 +37,17 @@ function changedPixels(a, b) {
   for (let i = 0; i < first.data.length; i += 4) if (Math.abs(first.data[i] - second.data[i]) + Math.abs(first.data[i+1] - second.data[i+1]) + Math.abs(first.data[i+2] - second.data[i+2]) > 40) changed++;
   return changed;
 }
+async function settledJoint() {
+  // OrbitControls keeps moving for several frames after pointer release.
+  let previous = await canvas().screenshot();
+  for(let i=0;i<30;i++){
+    await page.waitForTimeout(150);
+    const next=await canvas().screenshot();
+    if(changedPixels(previous,next)<10)return next;
+    previous=next;
+  }
+  throw new Error('Paused joint camera did not settle');
+}
 try {
   await page.goto(process.env.TEST_URL || 'http://127.0.0.1:5173/');
   await page.locator('.hotspot').last().waitFor();
@@ -44,6 +55,8 @@ try {
   await page.waitForTimeout(1200);
   assert.equal(await page.locator('canvas').count(), 2);
   assert.equal(await page.locator('.hotspot').count(), 6);
+  assert.ok(await page.getByRole('button',{name:'Reset anatomy view'}).isDisabled());
+  assert.ok(await page.getByRole('button',{name:'Reset joint view'}).isDisabled());
   const hotspots = await page.locator('.hotspot').evaluateAll(buttons => buttons.map(button => {
     const bounds=button.getBoundingClientRect();
     const hit=document.elementFromPoint(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
@@ -53,6 +66,14 @@ try {
   assert.ok(brightPixels(await page.locator('.anatomy-stage canvas').screenshot()) > 3000, 'Skeleton must be visible');
   await screenshot('desktop.png');
   checks.push('Desktop: two rendered scenes, six anatomy hotspots, nonblank skeleton');
+  assert.equal(await page.locator('a[href="#"]').count(),0);
+  const credit = await page.locator('.model-credit').getAttribute('href');
+  const attribution = await page.request.get(new URL(credit,page.url()).href);
+  assert.ok(attribution.ok() && (await attribution.text()).includes('Human Skeleton Attribution'));
+  await page.getByRole('button',{name:'Switch to light theme'}).click();
+  await page.locator('html[data-theme=light]').waitFor();
+  await page.getByRole('button',{name:'Switch to dark theme'}).click();
+  await page.locator('html[data-theme=dark]').waitFor();
 
   const labels = [
     ['Pivot joint', 'between C1 and C2 vertebrae', 1],
@@ -69,6 +90,12 @@ try {
     assert.equal(await page.locator('h2').innerText(), name);
     assert.equal((await page.locator('.joint-location').innerText()).trim(), location);
     assert.equal(await page.locator('.range-control input').count(), axes);
+    if (i<2) {
+      assert.equal(await page.locator('#motion-mode').count(),0);
+      assert.equal(await page.locator('.mode-value').innerText(),i===0?'Rotation':'Flexion / extension');
+    } else {
+      assert.ok(await page.locator('#motion-mode option').count()>1);
+    }
     assert.equal(await page.getByRole('button', { name: `Locate ${name}`, exact: true }).getAttribute('aria-pressed'), 'true');
     await pause();
     for (const input of await page.locator('.range-control input').all()) {
@@ -86,8 +113,12 @@ try {
     checks.push(`${name}: correct label, ${axes} control axes, ${pixels} geometry pixels, ${delta} animated pixels`);
   }
 
-  await page.getByRole('button', { name: 'Locate Hinge joint', exact: true }).click();
-  assert.equal(await page.locator('h2').innerText(), 'Hinge joint');
+  for (const i of [0,2,3,4,5,1]) {
+    const [name] = labels[i];
+    await page.getByRole('button', { name: `Locate ${name}`, exact: true }).click();
+    assert.equal(await page.locator('h2').innerText(), name);
+    assert.equal(await page.locator('.joint-nav').nth(i).getAttribute('aria-pressed'),'true');
+  }
   await page.locator('#axis-x').fill('70');
   assert.equal(await page.getByRole('button', { name: 'Play motion', exact: true }).count(), 1);
   assert.match(await page.locator('output').innerText(), /70/);
@@ -95,9 +126,16 @@ try {
   await page.waitForTimeout(250);
   assert.ok(changedPixels(stationary, await canvas().screenshot()) < 10, 'Paused pose must remain still');
   await page.locator('#speed').selectOption('2');
+  await page.locator('.joint-nav').nth(1).click();
+  assert.equal(await page.locator('#speed').inputValue(),'2');
+  assert.equal(await page.locator('#axis-x').inputValue(),'70');
   await page.getByRole('button', { name: 'Show movement arrows' }).click();
   assert.equal(await page.getByRole('button', { name: 'Show movement arrows' }).getAttribute('aria-pressed'), 'false');
-  await page.getByRole('button', { name: 'Reset', exact: true }).click();
+  await page.waitForTimeout(200);
+  assert.ok(changedPixels(stationary,await canvas().screenshot())>20,'Hiding arrows must change the model display');
+  const resetPose=page.getByRole('button', { name: 'Reset pose', exact: true });
+  await resetPose.click();
+  assert.ok(await resetPose.isDisabled());
   assert.match(await page.locator('output').innerText(), /^0/);
   checks.push('Hotspot selection, slider pauses at 70 degrees, paused geometry stable, speed selection, arrow toggle, reset');
 
@@ -110,9 +148,19 @@ try {
   assert.ok(changedPixels(beforeOrbit, await canvas().screenshot()) > 100, 'Dragging must rotate the model');
   await page.mouse.wheel(0, -350);
   await page.waitForTimeout(250);
+  const zoomed=await settledJoint();
+  await page.locator('#axis-x').fill('50');
+  assert.ok(changedPixels(zoomed,await settledJoint())>100,'Changing pose should move the model');
+  await resetPose.click();
+  const poseDelta=changedPixels(zoomed,await settledJoint());
+  assert.ok(poseDelta<80,`Reset pose preserves camera: ${poseDelta} changed pixels`);
+  await page.locator('#axis-x').fill('45');
   await page.getByRole('button', { name: 'Reset joint view', exact: true }).click();
+  assert.equal(await page.locator('#axis-x').inputValue(),'45','Reset view preserves pose');
+  await resetPose.click();
   await page.waitForTimeout(350);
   const resetDelta=changedPixels(beforeOrbit, await canvas().screenshot());
+  assert.ok(await page.getByRole('button',{name:'Reset joint view'}).isDisabled());
   assert.ok(resetDelta < 80, `Reset restores the original joint camera: ${resetDelta} changed pixels`);
   checks.push('Orbit drag, zoom, and camera reset');
 
@@ -140,6 +188,11 @@ try {
   assert.ok(brightPixels(await page.locator('.anatomy-stage canvas').screenshot())>5000);
   await page.getByRole('button', {name:'Reset anatomy view',exact:true}).click();
   await page.getByRole('button', {name:'Exit fullscreen',exact:true}).click();
+  await page.waitForFunction(()=>!document.fullscreenElement);
+  await page.getByRole('button', {name:'Fullscreen anatomy',exact:true}).click();
+  await page.getByRole('button', {name:'Locate Saddle joint',exact:true}).click();
+  await page.waitForFunction(()=>!document.fullscreenElement);
+  assert.equal(await page.locator('h2').innerText(),'Saddle joint');
   checks.push('Realistic GLB skeleton: local decoder, fullscreen, front/back render, anatomy orbit and reset');
 
   await page.setViewportSize({ width: 390, height: 844 });
@@ -155,6 +208,9 @@ try {
   assert.ok(brightPixels(await canvas().screenshot()) > 1000);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'No horizontal overflow');
   await screenshot('mobile-detail.png');
+  await page.getByRole('tab', {name:'Anatomy'}).click();
+  await page.getByRole('tab', {name:'Joint detail'}).click();
+  assert.equal(await page.locator('h2').innerText(),'Ball-and-socket joint');
   await page.setViewportSize({ width: 360, height: 800 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   checks.push('Mobile 390px and 360px: single scene, anatomy selection opens detail, visible geometry, no horizontal overflow');
@@ -172,7 +228,10 @@ try {
   });
   await fallbackPage.goto(process.env.TEST_URL || 'http://127.0.0.1:5173/');
   await fallbackPage.locator('.canvas-fallback').first().waitFor();
+  assert.equal(await fallbackPage.locator('.model-tools, .anatomy-toolbar, .motion-controls, .model-badge, .mobile-tabs').count(),0);
+  await fallbackPage.setViewportSize({width:360,height:800});
   await fallbackPage.locator('.joint-nav').nth(5).click();
+  assert.ok(await fallbackPage.locator('.joint-description').isVisible());
   assert.equal(await fallbackPage.locator('h2').innerText(), 'Ball-and-socket joint');
   assert.equal(await fallbackPage.locator('.joint-location').innerText(), 'hip joint');
   checks.push('WebGL unavailable: readable fallback and all joint labels still accessible');
