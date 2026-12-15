@@ -16,4 +16,6 @@ Adaptations for this website: the skeletal system was extracted from the source 
 
 Mirrored mesh face normals were recalculated outward and imported custom normals reset for consistent lighting across both sides of the skeleton.
 
+`skeleton-overview.glb` is a simplified, Draco-compressed preview derived from `human-skeleton.glb` with the same attribution and CC BY-SA 4.0 license. The full-detail model replaces it automatically.
+
 The model includes anatomical surface geometry rather than a reconstruction of the user-provided reference image. It is an educational atlas, not a patient-specific medical model.

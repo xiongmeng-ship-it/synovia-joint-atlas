@@ -1,8 +1,9 @@
-import { Component, Suspense, useLayoutEffect, useMemo, useRef } from 'react';
+import { Component, memo, Suspense, useLayoutEffect, useMemo, useRef } from 'react';
 import type { ReactNode, MutableRefObject } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
-import { ContactShadows, Html, OrbitControls, useGLTF } from '@react-three/drei';
+import { ContactShadows, Html, OrbitControls } from '@react-three/drei';
+import { useSkeleton } from './skeleton';
 import * as THREE from 'three';
 import { boneColor, cartilageColor, joints } from './data';
 import type { Axis, Joint, Pose } from './data';
@@ -28,20 +29,6 @@ function Curve({ points, radius=.035,color=boneColor }: {points:V3[];radius?:num
 }
 function Slab({ at, scale, color=boneColor }: {at:V3;scale:V3;color?:string}) {
   return <mesh position={at} scale={scale}><boxGeometry/><Material color={color}/></mesh>;
-}
-
-function Skeleton() {
-  const {scene}=useGLTF(`${import.meta.env.BASE_URL}models/human-skeleton.glb`,`${import.meta.env.BASE_URL}draco/`);
-  const model=useMemo(()=>{
-    const copy=scene.clone(true);
-    const bounds=new THREE.Box3().setFromObject(copy),center=bounds.getCenter(new THREE.Vector3());
-    const scale=6.7/(bounds.max.y-bounds.min.y);
-    copy.scale.setScalar(scale);
-    copy.position.set(-center.x*scale,-3.4-bounds.min.y*scale,-center.z*scale);
-    copy.traverse(object=>{if(object instanceof THREE.Mesh){object.castShadow=true;object.receiveShadow=true;}});
-    return copy;
-  },[scene]);
-  return <primitive object={model} dispose={null}/>;
 }
 
 let webglSupported:boolean|undefined;
@@ -85,21 +72,23 @@ function CameraControls({kind,reset,onViewChanged}:{kind:'body'|'joint';reset:st
   return <OrbitControls key={reset} ref={controls} makeDefault target={[0,0,0]} enablePan={kind==='body'} panSpeed={.6} minDistance={kind==='body'?3.3:5.7} maxDistance={kind==='body'?14:11} minPolarAngle={.22} maxPolarAngle={Math.PI*.85}/>;
 }
 
-export function AnatomyScene({ selected, onSelect, reset, onViewChanged }: {selected:Joint;onSelect:(j:Joint)=>void}&ViewProps) {
-  return <Canvas shadows dpr={[1,1.7]} camera={{position:[0,.1,10.2],fov:41}} gl={{antialias:true}} aria-label="Interactive 3D human skeleton">
-    <Suspense fallback={<Html center><span className="loading">Loading anatomy...</span></Html>}>
+export const AnatomyScene = memo(function AnatomyScene({ selected, onSelect, reset, onViewChanged }: {selected:Joint;onSelect:(j:Joint)=>void}&ViewProps) {
+  const {model,level}=useSkeleton();
+  if(level==='failed')throw new Error('Unable to load the skeleton');
+  return <Canvas shadows frameloop="demand" dpr={[1,1.7]} camera={{position:[0,.1,10.2],fov:41}} gl={{antialias:true}} data-detail={level} aria-label="Interactive 3D human skeleton">
+    {model ? <>
       <AnatomyLights/>
-      <group position={[0,.15,0]}><Skeleton/>
+      <group position={[0,.15,0]}><primitive object={model} dispose={null}/>
         {joints.map((joint,i)=><Html key={joint.id} position={joint.position} center wrapperClass="hotspot-anchor" zIndexRange={[20,20]}>
           <button aria-label={`Locate ${joint.name}`} aria-pressed={selected.id===joint.id} className={`hotspot ${selected.id===joint.id?'selected':''}`} onClick={()=>onSelect(joint)}><span>{String(i+1).padStart(2,'0')}</span><span className="hotspot-tooltip">{joint.name}</span></button>
         </Html>)}
       </group>
       <gridHelper args={[12,24,'#244540','#182b2a']} position={[0,-3.4,0]}/>
-      <ContactShadows position={[0,-3.42,0]} opacity={.35} scale={10} blur={2} far={8} color="#000000" resolution={256}/>
+      <ContactShadows key={level} frames={1} position={[0,-3.42,0]} opacity={.35} scale={10} blur={2} far={8} color="#000000" resolution={256}/>
       <CameraControls kind="body" reset={reset} onViewChanged={onViewChanged}/>
-    </Suspense>
+    </> : <Html center><span className="loading" role="status">Loading anatomy...</span></Html>}
   </Canvas>;
-}
+});
 
 function SaddleSurface({upper=false}:{upper?:boolean}) {
   const {surface,shell}=useMemo(()=>{

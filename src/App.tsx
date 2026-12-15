@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, ArrowDownLeft, ArrowUpRight, Box, Check, ChevronDown, ChevronRight, CircleDot, Crosshair, Expand, Layers3, Moon, Move3D, Pause, Play, RotateCcw, Scan, Shrink, Sun } from 'lucide-react';
 import { AnatomyScene, CanvasBoundary, JointScene, supportsWebGL } from './Scenes';
 import { joints, zeroPose } from './data';
@@ -34,7 +34,7 @@ export default function App() {
     try { localStorage.setItem('synovia-theme',theme); } catch { /* storage may be unavailable */ }
   },[theme]);
   useEffect(()=>{const update=()=>setFullscreen(!!document.fullscreenElement && document.fullscreenElement===anatomyElement.current);document.addEventListener('fullscreenchange',update);return()=>document.removeEventListener('fullscreenchange',update);},[]);
-  function selectJoint(joint:Joint) {
+  const selectJoint=useCallback((joint:Joint)=>{
     if(document.fullscreenElement===anatomyElement.current && document.fullscreenElement) {
       void document.exitFullscreen().catch(()=>setFullscreenError('Exit fullscreen to see the joint detail.'));
     }
@@ -42,7 +42,7 @@ export default function App() {
     if(joint.id===selected.id)return;
     activeJoint.current=joint.id;
     setSelected(joint);setMode(0);setSpeed(1);pose.current=zeroPose();setDisplayPose(zeroPose());setPlaying(!reducedMotion);setJointReset(n=>n+1);
-  }
+  },[mobile,selected.id,pose,reducedMotion]);
   function changePose(axis:Axis,value:number){setPlaying(false);pose.current={...pose.current,[axis]:value};setDisplayPose({...pose.current});}
   function resetMotion(){pose.current=zeroPose();setDisplayPose(zeroPose());setPlaying(false);}
   async function toggleFullscreen(){

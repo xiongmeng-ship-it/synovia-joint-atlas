@@ -50,6 +50,7 @@ async function settledJoint() {
 }
 try {
   await page.goto(process.env.TEST_URL || 'http://127.0.0.1:5173/');
+  await page.locator('.anatomy-stage [data-detail="full"]').waitFor({timeout:60000});
   await page.locator('.hotspot').last().waitFor();
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(1200);
@@ -236,6 +237,48 @@ try {
   assert.equal(await fallbackPage.locator('.joint-location').innerText(), 'hip joint');
   checks.push('WebGL unavailable: readable fallback and all joint labels still accessible');
   await fallbackPage.close();
+  const preview = await browser.newPage({viewport:{width:390,height:844}});
+  preview.on('pageerror',error=>errors.push(error.message));
+  let release;
+  const gate = new Promise(resolve=>{release=resolve;});
+  let downloads=0;
+  await preview.route('**/human-skeleton.glb',async route=>{
+    downloads++;
+    await gate;
+    await route.continue();
+  });
+  await preview.goto(page.url(),{waitUntil:'domcontentloaded'});
+  await preview.locator('[data-detail="overview"] .hotspot').last().waitFor();
+  const anatomy = preview.locator('.anatomy-stage canvas');
+  assert.ok(brightPixels(await anatomy.screenshot())>1500);
+  await preview.locator('.anatomy-stage').screenshot({path:fileURLToPath(new URL('overview.png',output))});
+  await preview.getByRole('button',{name:'Locate Hinge joint'}).click();
+  assert.equal(await preview.locator('h2').innerText(),'Hinge joint');
+  await preview.getByRole('tab',{name:'Anatomy'}).click();
+  await preview.locator('.hotspot').last().waitFor();
+  await anatomy.scrollIntoViewIfNeeded();
+  const area=await anatomy.boundingBox();
+  await preview.mouse.move(area.x+area.width*.45,area.y+area.height*.4);
+  await preview.mouse.down();
+  await preview.mouse.move(area.x+area.width*.7,area.y+area.height*.4,{steps:10});
+  await preview.mouse.up();
+  const resetBody=preview.getByRole('button',{name:'Reset anatomy view'});
+  await preview.waitForSelector('[aria-label="Reset anatomy view"]:enabled');
+  release();
+  await preview.locator('[data-detail="full"]').waitFor({timeout:60000});
+  await preview.waitForTimeout(350);
+  assert.ok(await resetBody.isEnabled(),'Camera preserved across detail upgrade');
+  assert.equal(await preview.locator('.hotspot.selected').getAttribute('aria-label'),'Locate Hinge joint');
+  assert.equal(downloads,1,'Switching mobile tabs reuses the pending detail request');
+  await preview.close();
+  const interrupted=await browser.newPage();
+  await interrupted.route('**/human-skeleton.glb',route=>route.abort());
+  await interrupted.goto(page.url());
+  await interrupted.locator('[data-detail="overview"] .hotspot').last().waitFor();
+  await interrupted.getByRole('button',{name:'Locate Plane joint'}).click();
+  assert.equal(await interrupted.locator('h2').innerText(),'Plane joint');
+  await interrupted.close();
+  checks.push('Overview supports interaction before full download, retains camera and selection, and survives a failed detail request');
   assert.deepEqual(errors, [], 'No browser runtime errors');
   writeFileSync(new URL('verification.json', output), JSON.stringify({ checks, errors }, null, 2));
   console.log(checks.join('\n'));
